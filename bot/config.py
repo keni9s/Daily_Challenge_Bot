@@ -50,16 +50,16 @@ def load_settings(*, require_token: bool = True) -> Settings:
     if require_token and not token:
         raise RuntimeError("DISCORD_TOKEN environment variable is required.")
 
-    timezone = os.getenv("TIMEZONE", "Asia/Ho_Chi_Minh").strip() or "Asia/Ho_Chi_Minh"
+    timezone = os.getenv("TIMEZONE", "UTC").strip() or "UTC"
     try:
         ZoneInfo(timezone)
     except ZoneInfoNotFoundError as exc:
-        raise ValueError(f"Invalid TIMEZONE '{timezone}'. Use an IANA name like 'Asia/Ho_Chi_Minh'.") from exc
+        raise ValueError(f"Invalid TIMEZONE '{timezone}'. Use an IANA name like 'UTC' or 'Asia/Ho_Chi_Minh'.") from exc
 
     return Settings(
         discord_token=token,
         daily_channel_id=_parse_optional_int(os.getenv("DAILY_CHANNEL_ID")),
-        daily_hour=_parse_int(os.getenv("DAILY_HOUR"), 8, minimum=0, maximum=23),
+        daily_hour=_parse_int(os.getenv("DAILY_HOUR"), 7, minimum=0, maximum=23),
         daily_minute=_parse_int(os.getenv("DAILY_MINUTE"), 0, minimum=0, maximum=59),
         timezone=timezone,
         cache_ttl_seconds=_parse_int(os.getenv("DATA_CACHE_TTL_SECONDS"), 21600, minimum=60),

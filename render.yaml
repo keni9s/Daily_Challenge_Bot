@@ -14,10 +14,10 @@ services:
       - key: DAILY_CHANNEL_ID
         sync: false
       - key: DAILY_HOUR
-        value: "8"
+        value: "7"
       - key: DAILY_MINUTE
         value: "0"
       - key: TIMEZONE
-        value: Asia/Ho_Chi_Minh
+        value: UTC
       - key: DATA_CACHE_TTL_SECONDS
         value: "21600"

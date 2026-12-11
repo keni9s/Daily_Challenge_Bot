@@ -15,6 +15,7 @@ from bot.tds_client import (
     ALL_DIFFICULTIES,
     ALL_MAP_CATEGORIES,
     DEFAULT_MAP_CATEGORIES,
+    ChallengeResult,
     RandomizerFilters,
     TDSRandomizerClient,
 )
@@ -42,6 +43,18 @@ DIFFICULTY_CHOICES = [
     app_commands.Choice(name="Hard", value="Hard"),
     app_commands.Choice(name="Insane", value="Insane"),
 ]
+
+
+def build_daily_thread_name(result: ChallengeResult, now: dt.datetime | None = None) -> str:
+    """Format a concise Discord thread title (<= 100 chars) for a daily challenge."""
+    current = now or dt.datetime.now(dt.timezone.utc)
+    date_label = current.strftime("%b %d")
+    mode_name = result.gamemode.name if result.gamemode else "Random"
+    map_name = result.gamemap.name if result.gamemap else "Map"
+    title = f"Daily Challenge • {date_label} ({mode_name} | {map_name})"
+    if len(title) <= 100:
+        return title
+    return f"{title[:97]}..."
 
 
 class TDSBot(commands.Bot):
@@ -116,10 +129,20 @@ class TDSBot(commands.Bot):
 
         result = await self.tds_client.roll(RandomizerFilters(exclude_removed=True))
         embeds = build_challenge_embeds(result, is_daily=True)
-        return await channel.send(
+        message = await channel.send(
             content="🌟 **Today's Daily TDS Challenge is ready!**",
             embeds=embeds,
         )
+
+        if not isinstance(channel, discord.Thread):
+            thread_name = build_daily_thread_name(result, dt.datetime.now(self.settings.tzinfo))
+            try:
+                thread = await message.create_thread(name=thread_name, auto_archive_duration=1440)
+                await thread.send("💬 Share your strategy and victory screenshots for today's challenge here!")
+            except discord.HTTPException as exc:
+                logger.warning("Could not create discussion thread for daily challenge: %s", exc)
+
+        return message
 
     def _register_commands(self) -> None:
         @self.tree.command(

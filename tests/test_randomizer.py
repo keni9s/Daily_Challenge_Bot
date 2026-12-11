@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import datetime as dt
 import json
 import random
 import unittest
@@ -11,6 +12,7 @@ from urllib.parse import parse_qs, urlparse
 from aiohttp.test_utils import AioHTTPTestCase
 
 from bot.config import load_settings
+from bot.discord_bot import build_daily_thread_name
 from bot.embeds import build_challenge_embeds
 from bot.main import create_health_app
 from bot.tds_client import (
@@ -154,7 +156,26 @@ class RandomizerLogicTests(unittest.TestCase):
     def test_load_settings_without_token(self) -> None:
         settings = load_settings(require_token=False)
         self.assertGreaterEqual(settings.port, 1)
+        self.assertEqual(settings.daily_hour, 7)
+        self.assertEqual(settings.daily_minute, 0)
+        self.assertEqual(settings.timezone, "UTC")
         self.assertEqual(settings.tzinfo.key, settings.timezone)
+
+    def test_build_daily_thread_name_and_truncation(self) -> None:
+        result = roll_challenge(self.dataset, rng=random.Random(3))
+        name = build_daily_thread_name(result, dt.datetime(2026, 12, 11, 7, 0, tzinfo=dt.timezone.utc))
+        self.assertTrue(name.startswith("Daily Challenge • Dec 11"))
+        self.assertLessEqual(len(name), 100)
+
+        long_map = GameMap("A" * 120, "https://tools.tds.wiki/wiki-images/test.webp", "Hard", "Regular")
+        long_result = roll_challenge(
+            TDSDataset(towers=self.dataset.towers, maps=[long_map], modes=self.dataset.modes, fetched_at=0.0),
+            RandomizerFilters(preselect_map=long_map.name),
+            rng=random.Random(3),
+        )
+        truncated = build_daily_thread_name(long_result, dt.datetime(2026, 12, 11, 7, 0, tzinfo=dt.timezone.utc))
+        self.assertEqual(len(truncated), 100)
+        self.assertTrue(truncated.endswith("..."))
 
 
 class HealthServerTests(AioHTTPTestCase):
