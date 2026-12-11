@@ -1,0 +1,67 @@
+"""Application entry point running the Discord bot and Render HTTP health server."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+
+from aiohttp import web
+
+from bot.config import Settings, load_settings
+from bot.discord_bot import TDSBot
+from bot.tds_client import TDSRandomizerClient
+
+logger = logging.getLogger(__name__)
+
+
+def create_health_app(bot: TDSBot | None = None, tds_client: TDSRandomizerClient | None = None) -> web.Application:
+    """Create a lightweight aiohttp web app for Render health checks."""
+
+    async def handle_health(request: web.Request) -> web.Response:
+        dataset = tds_client._dataset if tds_client is not None else None
+        payload = {
+            "status": "ok",
+            "bot_ready": bot.is_ready() if bot is not None else False,
+            "cached_towers": len(dataset.towers) if dataset is not None else 0,
+            "cached_maps": len(dataset.maps) if dataset is not None else 0,
+            "cached_modes": len(dataset.modes) if dataset is not None else 0,
+        }
+        return web.json_response(payload, status=200)
+
+    app = web.Application()
+    app.router.add_get("/", handle_health)
+    app.router.add_get("/health", handle_health)
+    return app
+
+
+async def run_app(settings: Settings) -> None:
+    """Start the HTTP health server and Discord bot concurrently."""
+    tds_client = TDSRandomizerClient(cache_ttl_seconds=settings.cache_ttl_seconds)
+    bot = TDSBot(settings=settings, tds_client=tds_client)
+
+    app = create_health_app(bot=bot, tds_client=tds_client)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, host="0.0.0.0", port=settings.port)
+    await site.start()
+    logger.info("Health server listening on http://0.0.0.0:%d/health", settings.port)
+
+    try:
+        await bot.start(settings.discord_token)
+    finally:
+        if not bot.is_closed():
+            await bot.close()
+        await runner.cleanup()
+
+
+def main() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+    settings = load_settings(require_token=True)
+    asyncio.run(run_app(settings))
+
+
+if __name__ == "__main__":
+    main()

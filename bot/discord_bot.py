@@ -1,0 +1,274 @@
+"""Discord bot with /random slash command and Daily Challenge scheduler."""
+
+from __future__ import annotations
+
+import datetime as dt
+import logging
+
+import discord
+from discord import app_commands
+from discord.ext import commands, tasks
+
+from bot.config import Settings
+from bot.embeds import build_challenge_embeds
+from bot.tds_client import (
+    ALL_DIFFICULTIES,
+    ALL_MAP_CATEGORIES,
+    DEFAULT_MAP_CATEGORIES,
+    RandomizerFilters,
+    TDSRandomizerClient,
+)
+
+logger = logging.getLogger(__name__)
+
+MAP_CATEGORY_CHOICES = [
+    app_commands.Choice(name="Mặc định (Regular / Community / Hardcore / Special)", value="default"),
+    app_commands.Choice(name="Regular", value="Regular"),
+    app_commands.Choice(name="Community", value="Community"),
+    app_commands.Choice(name="Hardcore", value="Hardcore"),
+    app_commands.Choice(name="Special", value="Special"),
+    app_commands.Choice(name="Event", value="Event"),
+    app_commands.Choice(name="Story", value="Story"),
+    app_commands.Choice(name="PVP", value="PVP"),
+    app_commands.Choice(name="Sandbox", value="Sandbox"),
+    app_commands.Choice(name="Tất cả (bao gồm Unplayable)", value="all"),
+]
+
+DIFFICULTY_CHOICES = [
+    app_commands.Choice(name="Tất cả độ khó", value="all"),
+    app_commands.Choice(name="Very Easy", value="VeryEasy"),
+    app_commands.Choice(name="Easy", value="Easy"),
+    app_commands.Choice(name="Normal", value="Normal"),
+    app_commands.Choice(name="Hard", value="Hard"),
+    app_commands.Choice(name="Insane", value="Insane"),
+]
+
+
+class TDSBot(commands.Bot):
+    """Discord Bot serving TDS Randomizer commands and daily challenges."""
+
+    def __init__(self, settings: Settings, tds_client: TDSRandomizerClient) -> None:
+        intents = discord.Intents.default()
+        super().__init__(command_prefix="!", intents=intents)
+        self.settings = settings
+        self.tds_client = tds_client
+
+        schedule_time = dt.time(
+            hour=settings.daily_hour,
+            minute=settings.daily_minute,
+            tzinfo=settings.tzinfo,
+        )
+        self.daily_challenge_task = tasks.loop(time=schedule_time)(self._run_daily_challenge)
+        self.daily_challenge_task.before_loop(self._before_daily_challenge)
+
+        self._register_commands()
+
+    async def setup_hook(self) -> None:
+        try:
+            await self.tds_client.get_dataset()
+        except Exception:
+            logger.warning("Initial TDS dataset warm-up failed; will retry on first request.", exc_info=True)
+
+        synced = await self.tree.sync()
+        logger.info("Synced %d application command(s).", len(synced))
+
+        if self.settings.daily_channel_id is not None and not self.daily_challenge_task.is_running():
+            self.daily_challenge_task.start()
+            logger.info(
+                "Scheduled daily challenge for %02d:%02d (%s) in channel %d.",
+                self.settings.daily_hour,
+                self.settings.daily_minute,
+                self.settings.timezone,
+                self.settings.daily_channel_id,
+            )
+        elif self.settings.daily_channel_id is None:
+            logger.info("DAILY_CHANNEL_ID is not configured; automatic daily posting is disabled.")
+
+    async def on_ready(self) -> None:
+        logger.info("Logged in as %s (ID: %s)", self.user, self.user.id if self.user else "unknown")
+
+    async def close(self) -> None:
+        if self.daily_challenge_task.is_running():
+            self.daily_challenge_task.cancel()
+        await self.tds_client.close()
+        await super().close()
+
+    async def _before_daily_challenge(self) -> None:
+        await self.wait_until_ready()
+
+    async def _run_daily_challenge(self) -> None:
+        channel_id = self.settings.daily_channel_id
+        if channel_id is None:
+            return
+        try:
+            await self.post_daily_challenge(channel_id)
+        except Exception:
+            logger.exception("Failed to send scheduled daily challenge to channel %s.", channel_id)
+
+    async def post_daily_challenge(self, channel_id: int) -> discord.Message:
+        """Roll a fresh challenge and send it to the target Discord channel."""
+        channel = self.get_channel(channel_id)
+        if channel is None:
+            channel = await self.fetch_channel(channel_id)
+
+        if not isinstance(channel, discord.abc.Messageable):
+            raise RuntimeError(f"Channel {channel_id} is not messageable.")
+
+        result = await self.tds_client.roll(RandomizerFilters(exclude_removed=True))
+        embeds = build_challenge_embeds(result, is_daily=True)
+        return await channel.send(
+            content="🌟 **Daily TDS Challenge hôm nay đã sẵn sàng!**",
+            embeds=embeds,
+        )
+
+    def _register_commands(self) -> None:
+        @self.tree.command(
+            name="random",
+            description="Random ngẫu nhiên 5 Tower, Map và Gamemode từ tools.tds.wiki",
+        )
+        @app_commands.describe(
+            mode="Chọn cố định 1 Gamemode (để trống = random)",
+            map_name="Chọn cố định 1 Map (để trống = random)",
+            map_category="Nhóm Map muốn random",
+            map_difficulty="Độ khó Map muốn random",
+            exclude_removed="Loại bỏ Tower đã bị xóa/không khả dụng (mặc định: Có)",
+            exclude_golden="Loại bỏ Golden Towers (mặc định: Không)",
+            exclude_exclusive="Loại bỏ Exclusive/Event Towers (mặc định: Không)",
+            exclude_evolved="Loại bỏ Evolved Towers (mặc định: Không)",
+        )
+        @app_commands.choices(map_category=MAP_CATEGORY_CHOICES, map_difficulty=DIFFICULTY_CHOICES)
+        async def random_command(
+            interaction: discord.Interaction,
+            mode: str | None = None,
+            map_name: str | None = None,
+            map_category: str = "default",
+            map_difficulty: str = "all",
+            exclude_removed: bool = True,
+            exclude_golden: bool = False,
+            exclude_exclusive: bool = False,
+            exclude_evolved: bool = False,
+        ) -> None:
+            await interaction.response.defer(thinking=True)
+
+            if map_category == "default":
+                categories = DEFAULT_MAP_CATEGORIES
+            elif map_category == "all":
+                categories = ALL_MAP_CATEGORIES
+            else:
+                categories = (map_category,)
+
+            difficulties = ALL_DIFFICULTIES if map_difficulty == "all" else (map_difficulty,)
+
+            filters = RandomizerFilters(
+                map_categories=categories,
+                map_difficulties=difficulties,
+                exclude_golden=exclude_golden,
+                exclude_exclusive=exclude_exclusive,
+                exclude_evolved=exclude_evolved,
+                exclude_removed=exclude_removed,
+                preselect_mode=mode,
+                preselect_map=map_name,
+            )
+
+            try:
+                result = await self.tds_client.roll(filters)
+            except Exception as exc:
+                logger.exception("Error while rolling challenge from tools.tds.wiki")
+                await interaction.followup.send(
+                    f"❌ Không thể lấy dữ liệu từ `tools.tds.wiki`: `{exc}`",
+                    ephemeral=True,
+                )
+                return
+
+            embeds = build_challenge_embeds(
+                result,
+                is_daily=False,
+                requester_name=interaction.user.display_name,
+            )
+            await interaction.followup.send(embeds=embeds)
+
+        @random_command.autocomplete("mode")
+        async def mode_autocomplete(
+            interaction: discord.Interaction,
+            current: str,
+        ) -> list[app_commands.Choice[str]]:
+            try:
+                dataset = await self.tds_client.get_dataset()
+            except Exception:
+                return []
+            needle = current.strip().lower()
+            matches = [m.name for m in dataset.modes if needle in m.name.lower()]
+            return [app_commands.Choice(name=name, value=name) for name in matches[:25]]
+
+        @random_command.autocomplete("map_name")
+        async def map_autocomplete(
+            interaction: discord.Interaction,
+            current: str,
+        ) -> list[app_commands.Choice[str]]:
+            try:
+                dataset = await self.tds_client.get_dataset()
+            except Exception:
+                return []
+            needle = current.strip().lower()
+            seen: set[str] = set()
+            choices: list[app_commands.Choice[str]] = []
+            for item in dataset.maps:
+                if item.name in seen:
+                    continue
+                if needle in item.name.lower():
+                    seen.add(item.name)
+                    choices.append(app_commands.Choice(name=item.name, value=item.name))
+                if len(choices) >= 25:
+                    break
+            return choices
+
+        @self.tree.command(
+            name="daily-now",
+            description="Gửi ngay một Daily Challenge vào channel đã cấu hình (hoặc channel chỉ định)",
+        )
+        @app_commands.describe(channel="Channel nhận Daily Challenge (để trống = dùng DAILY_CHANNEL_ID)")
+        @app_commands.default_permissions(manage_channels=True)
+        async def daily_now_command(
+            interaction: discord.Interaction,
+            channel: discord.TextChannel | None = None,
+        ) -> None:
+            target_id = channel.id if channel else (self.settings.daily_channel_id or interaction.channel_id)
+            if target_id is None:
+                await interaction.response.send_message(
+                    "❌ Không xác định được channel để gửi Daily Challenge.",
+                    ephemeral=True,
+                )
+                return
+
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                await self.post_daily_challenge(target_id)
+            except Exception as exc:
+                logger.exception("Failed /daily-now command")
+                await interaction.followup.send(f"❌ Gửi thất bại: `{exc}`", ephemeral=True)
+                return
+
+            await interaction.followup.send(
+                f"✅ Đã gửi Daily Challenge vào <#{target_id}>!",
+                ephemeral=True,
+            )
+
+        @self.tree.command(
+            name="refresh-data",
+            description="Làm mới cache danh sách Tower, Map và Gamemode từ tools.tds.wiki",
+        )
+        @app_commands.default_permissions(manage_guild=True)
+        async def refresh_data_command(interaction: discord.Interaction) -> None:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                dataset = await self.tds_client.get_dataset(force_refresh=True)
+            except Exception as exc:
+                logger.exception("Failed /refresh-data command")
+                await interaction.followup.send(f"❌ Làm mới dữ liệu thất bại: `{exc}`", ephemeral=True)
+                return
+
+            await interaction.followup.send(
+                f"✅ Đã cập nhật dữ liệu mới nhất từ `tools.tds.wiki`: "
+                f"**{len(dataset.towers)}** towers, **{len(dataset.maps)}** maps, **{len(dataset.modes)}** modes.",
+                ephemeral=True,
+            )
