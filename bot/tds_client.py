@@ -215,7 +215,7 @@ def roll_challenge(
         else None
     )
     if cfg.preselect_mode and preselected_mode_obj is None:
-        notes.append(f"Không tìm thấy gamemode '{cfg.preselect_mode}', đã chuyển sang random.")
+        notes.append(f"Gamemode '{cfg.preselect_mode}' was not found; falling back to random.")
 
     preselected_map_obj = (
         next((m for m in dataset.maps if m.name.lower() == cfg.preselect_map.strip().lower()), None)
@@ -223,7 +223,7 @@ def roll_challenge(
         else None
     )
     if cfg.preselect_map and preselected_map_obj is None:
-        notes.append(f"Không tìm thấy map '{cfg.preselect_map}', đã chuyển sang random.")
+        notes.append(f"Map '{cfg.preselect_map}' was not found; falling back to random.")
 
     # 1. Pick Gamemode
     if dataset.modes:
@@ -263,7 +263,7 @@ def roll_challenge(
             selected_map = preselected_map_obj
         else:
             notes.append(
-                f"Map '{preselected_map_obj.name}' không tương thích với mode '{selected_mode.name}', đã random lại map phù hợp."
+                f"Map '{preselected_map_obj.name}' is not compatible with '{selected_mode.name}'; rolled a compatible map instead."
             )
 
     if selected_map is None and dataset.maps:
@@ -283,19 +283,19 @@ def roll_challenge(
             )
             if candidate_maps and selected_mode is not None:
                 notes.append(
-                    f"Nhóm map đã chọn không có mode khớp trực tiếp với '{selected_mode.name}'; giữ nguyên map từ bộ lọc."
+                    f"Selected map pool has no direct mode match for '{selected_mode.name}'; keeping filtered map."
                 )
         if candidate_maps:
             selected_map = chooser.choice(candidate_maps)
         else:
-            notes.append("Không có map nào khớp với bộ lọc hiện tại.")
+            notes.append("No maps match the current filters.")
 
     # 3. Pick Towers
     available_towers = filter_towers(dataset.towers, cfg)
     count = min(cfg.loadout_size, len(available_towers))
     selected_towers = tuple(chooser.sample(available_towers, count)) if count > 0 else ()
     if len(selected_towers) < cfg.loadout_size:
-        notes.append(f"Chỉ có {len(selected_towers)}/{cfg.loadout_size} tower phù hợp với bộ lọc.")
+        notes.append(f"Only {len(selected_towers)}/{cfg.loadout_size} towers match the current filters.")
 
     share_url = build_share_url(selected_map, selected_mode, selected_towers)
     return ChallengeResult(

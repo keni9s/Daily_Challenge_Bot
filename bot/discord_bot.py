@@ -22,7 +22,7 @@ from bot.tds_client import (
 logger = logging.getLogger(__name__)
 
 MAP_CATEGORY_CHOICES = [
-    app_commands.Choice(name="Mặc định (Regular / Community / Hardcore / Special)", value="default"),
+    app_commands.Choice(name="Default (Regular / Community / Hardcore / Special)", value="default"),
     app_commands.Choice(name="Regular", value="Regular"),
     app_commands.Choice(name="Community", value="Community"),
     app_commands.Choice(name="Hardcore", value="Hardcore"),
@@ -31,11 +31,11 @@ MAP_CATEGORY_CHOICES = [
     app_commands.Choice(name="Story", value="Story"),
     app_commands.Choice(name="PVP", value="PVP"),
     app_commands.Choice(name="Sandbox", value="Sandbox"),
-    app_commands.Choice(name="Tất cả (bao gồm Unplayable)", value="all"),
+    app_commands.Choice(name="All (including Unplayable)", value="all"),
 ]
 
 DIFFICULTY_CHOICES = [
-    app_commands.Choice(name="Tất cả độ khó", value="all"),
+    app_commands.Choice(name="Any Difficulty", value="all"),
     app_commands.Choice(name="Very Easy", value="VeryEasy"),
     app_commands.Choice(name="Easy", value="Easy"),
     app_commands.Choice(name="Normal", value="Normal"),
@@ -49,7 +49,7 @@ class TDSBot(commands.Bot):
 
     def __init__(self, settings: Settings, tds_client: TDSRandomizerClient) -> None:
         intents = discord.Intents.default()
-        super().__init__(command_prefix="!", intents=intents)
+        super().__init__(command_prefix=commands.when_mentioned, intents=intents)
         self.settings = settings
         self.tds_client = tds_client
 
@@ -117,24 +117,24 @@ class TDSBot(commands.Bot):
         result = await self.tds_client.roll(RandomizerFilters(exclude_removed=True))
         embeds = build_challenge_embeds(result, is_daily=True)
         return await channel.send(
-            content="🌟 **Daily TDS Challenge hôm nay đã sẵn sàng!**",
+            content="🌟 **Today's Daily TDS Challenge is ready!**",
             embeds=embeds,
         )
 
     def _register_commands(self) -> None:
         @self.tree.command(
             name="random",
-            description="Random ngẫu nhiên 5 Tower, Map và Gamemode từ tools.tds.wiki",
+            description="Randomize 5 Towers, a Map, and a Gamemode from tools.tds.wiki",
         )
         @app_commands.describe(
-            mode="Chọn cố định 1 Gamemode (để trống = random)",
-            map_name="Chọn cố định 1 Map (để trống = random)",
-            map_category="Nhóm Map muốn random",
-            map_difficulty="Độ khó Map muốn random",
-            exclude_removed="Loại bỏ Tower đã bị xóa/không khả dụng (mặc định: Có)",
-            exclude_golden="Loại bỏ Golden Towers (mặc định: Không)",
-            exclude_exclusive="Loại bỏ Exclusive/Event Towers (mặc định: Không)",
-            exclude_evolved="Loại bỏ Evolved Towers (mặc định: Không)",
+            mode="Pin a specific Gamemode (leave empty for random)",
+            map_name="Pin a specific Map (leave empty for random)",
+            map_category="Map category pool to roll from",
+            map_difficulty="Map difficulty filter",
+            exclude_removed="Exclude removed/unavailable towers (default: True)",
+            exclude_golden="Exclude Golden towers (default: False)",
+            exclude_exclusive="Exclude Exclusive/Event towers (default: False)",
+            exclude_evolved="Exclude Evolved towers (default: False)",
         )
         @app_commands.choices(map_category=MAP_CATEGORY_CHOICES, map_difficulty=DIFFICULTY_CHOICES)
         async def random_command(
@@ -175,7 +175,7 @@ class TDSBot(commands.Bot):
             except Exception as exc:
                 logger.exception("Error while rolling challenge from tools.tds.wiki")
                 await interaction.followup.send(
-                    f"❌ Không thể lấy dữ liệu từ `tools.tds.wiki`: `{exc}`",
+                    f"❌ Failed to fetch data from `tools.tds.wiki`: `{exc}`",
                     ephemeral=True,
                 )
                 return
@@ -224,9 +224,9 @@ class TDSBot(commands.Bot):
 
         @self.tree.command(
             name="daily-now",
-            description="Gửi ngay một Daily Challenge vào channel đã cấu hình (hoặc channel chỉ định)",
+            description="Post a Daily Challenge immediately to the configured (or specified) channel",
         )
-        @app_commands.describe(channel="Channel nhận Daily Challenge (để trống = dùng DAILY_CHANNEL_ID)")
+        @app_commands.describe(channel="Target channel (leave empty to use DAILY_CHANNEL_ID)")
         @app_commands.default_permissions(manage_channels=True)
         async def daily_now_command(
             interaction: discord.Interaction,
@@ -235,7 +235,7 @@ class TDSBot(commands.Bot):
             target_id = channel.id if channel else (self.settings.daily_channel_id or interaction.channel_id)
             if target_id is None:
                 await interaction.response.send_message(
-                    "❌ Không xác định được channel để gửi Daily Challenge.",
+                    "❌ Could not determine a target channel for the Daily Challenge.",
                     ephemeral=True,
                 )
                 return
@@ -245,17 +245,17 @@ class TDSBot(commands.Bot):
                 await self.post_daily_challenge(target_id)
             except Exception as exc:
                 logger.exception("Failed /daily-now command")
-                await interaction.followup.send(f"❌ Gửi thất bại: `{exc}`", ephemeral=True)
+                await interaction.followup.send(f"❌ Failed to send Daily Challenge: `{exc}`", ephemeral=True)
                 return
 
             await interaction.followup.send(
-                f"✅ Đã gửi Daily Challenge vào <#{target_id}>!",
+                f"✅ Daily Challenge posted to <#{target_id}>!",
                 ephemeral=True,
             )
 
         @self.tree.command(
             name="refresh-data",
-            description="Làm mới cache danh sách Tower, Map và Gamemode từ tools.tds.wiki",
+            description="Refresh cached Tower, Map, and Gamemode data from tools.tds.wiki",
         )
         @app_commands.default_permissions(manage_guild=True)
         async def refresh_data_command(interaction: discord.Interaction) -> None:
@@ -264,11 +264,11 @@ class TDSBot(commands.Bot):
                 dataset = await self.tds_client.get_dataset(force_refresh=True)
             except Exception as exc:
                 logger.exception("Failed /refresh-data command")
-                await interaction.followup.send(f"❌ Làm mới dữ liệu thất bại: `{exc}`", ephemeral=True)
+                await interaction.followup.send(f"❌ Failed to refresh data: `{exc}`", ephemeral=True)
                 return
 
             await interaction.followup.send(
-                f"✅ Đã cập nhật dữ liệu mới nhất từ `tools.tds.wiki`: "
+                f"✅ Refreshed data from `tools.tds.wiki`: "
                 f"**{len(dataset.towers)}** towers, **{len(dataset.maps)}** maps, **{len(dataset.modes)}** modes.",
                 ephemeral=True,
             )

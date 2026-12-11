@@ -72,30 +72,30 @@ def build_challenge_embeds(
         overview.add_field(name="🎮 Gamemode", value=mode_label, inline=True)
         overview.set_thumbnail(url=result.gamemode.image_url)
     else:
-        overview.add_field(name="🎮 Gamemode", value="Không có dữ liệu", inline=True)
+        overview.add_field(name="🎮 Gamemode", value="Unavailable", inline=True)
 
     if result.gamemap:
         map_label = (
             f"**{result.gamemap.name}**\n"
-            f"Độ khó: `{result.gamemap.difficulty}` • Nhóm: `{result.gamemap.category}`"
+            f"Difficulty: `{result.gamemap.difficulty}` • Category: `{result.gamemap.category}`"
         )
         overview.add_field(name="🗺️ Map", value=map_label, inline=True)
         overview.set_image(url=result.gamemap.image_url)
     else:
-        overview.add_field(name="🗺️ Map", value="Không có map phù hợp", inline=True)
+        overview.add_field(name="🗺️ Map", value="No matching map", inline=True)
 
     if result.towers:
         loadout_lines = "\n".join(f"**{idx}.** {tower.name}" for idx, tower in enumerate(result.towers, start=1))
     else:
-        loadout_lines = "Không có tower nào khớp bộ lọc."
+        loadout_lines = "No towers match the current filters."
     overview.add_field(name="🗼 Loadout (5 Towers)", value=loadout_lines, inline=False)
 
     if result.notes:
-        overview.add_field(name="⚠️ Ghi chú", value="\n".join(f"• {note}" for note in result.notes), inline=False)
+        overview.add_field(name="⚠️ Notes", value="\n".join(f"• {note}" for note in result.notes), inline=False)
 
-    footer_text = "Nguồn: tools.tds.wiki/misc/randomizer"
+    footer_text = "Source: tools.tds.wiki/misc/randomizer"
     if requester_name:
-        footer_text = f"Yêu cầu bởi {requester_name} • {footer_text}"
+        footer_text = f"Requested by {requester_name} • {footer_text}"
     overview.set_footer(text=footer_text)
 
     embeds: list[discord.Embed] = [overview]

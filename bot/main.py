@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Any
 
+import discord
 from aiohttp import web
 
 from bot.config import Settings, load_settings
@@ -14,10 +16,14 @@ from bot.tds_client import TDSRandomizerClient
 logger = logging.getLogger(__name__)
 
 
-def create_health_app(bot: TDSBot | None = None, tds_client: TDSRandomizerClient | None = None) -> web.Application:
+def create_health_app(
+    state: dict[str, Any] | None = None,
+    tds_client: TDSRandomizerClient | None = None,
+) -> web.Application:
     """Create a lightweight aiohttp web app for Render health checks."""
 
     async def handle_health(request: web.Request) -> web.Response:
+        bot: TDSBot | None = state.get("bot") if state is not None else None
         dataset = tds_client._dataset if tds_client is not None else None
         payload = {
             "status": "ok",
@@ -31,26 +37,47 @@ def create_health_app(bot: TDSBot | None = None, tds_client: TDSRandomizerClient
     app = web.Application()
     app.router.add_get("/", handle_health)
     app.router.add_get("/health", handle_health)
+    app.router.add_get("/heath", handle_health)  # Tolerate common Render typo
     return app
 
 
 async def run_app(settings: Settings) -> None:
-    """Start the HTTP health server and Discord bot concurrently."""
+    """Start the HTTP health server and Discord bot with 429 backoff retry."""
     tds_client = TDSRandomizerClient(cache_ttl_seconds=settings.cache_ttl_seconds)
-    bot = TDSBot(settings=settings, tds_client=tds_client)
+    state: dict[str, Any] = {"bot": None}
 
-    app = create_health_app(bot=bot, tds_client=tds_client)
+    app = create_health_app(state=state, tds_client=tds_client)
     runner = web.AppRunner(app)
     await runner.setup()
     site = web.TCPSite(runner, host="0.0.0.0", port=settings.port)
     await site.start()
     logger.info("Health server listening on http://0.0.0.0:%d/health", settings.port)
 
+    backoff_seconds = 60
     try:
-        await bot.start(settings.discord_token)
+        while True:
+            bot = TDSBot(settings=settings, tds_client=tds_client)
+            state["bot"] = bot
+            try:
+                await bot.start(settings.discord_token)
+                break
+            except discord.HTTPException as exc:
+                if exc.status == 429:
+                    logger.warning(
+                        "Discord returned 429 Too Many Requests; waiting %ds before retrying login.",
+                        backoff_seconds,
+                    )
+                    if not bot.is_closed():
+                        await bot.close()
+                    await asyncio.sleep(backoff_seconds)
+                    backoff_seconds = min(backoff_seconds * 2, 600)
+                    continue
+                raise
+            finally:
+                if not bot.is_closed():
+                    await bot.close()
     finally:
-        if not bot.is_closed():
-            await bot.close()
+        await tds_client.close()
         await runner.cleanup()
 
 
