@@ -6,6 +6,7 @@ import asyncio
 import logging
 from typing import Any
 
+import aiohttp
 import discord
 from aiohttp import web
 
@@ -62,9 +63,10 @@ async def run_app(settings: Settings) -> None:
                 await bot.start(settings.discord_token)
                 break
             except discord.HTTPException as exc:
-                if exc.status == 429:
+                if exc.status in (429, 500, 502, 503, 504):
                     logger.warning(
-                        "Discord returned 429 Too Many Requests; waiting %ds before retrying login.",
+                        "Discord returned HTTP %s; waiting %ds before retrying login.",
+                        exc.status,
                         backoff_seconds,
                     )
                     if not bot.is_closed():
@@ -73,6 +75,17 @@ async def run_app(settings: Settings) -> None:
                     backoff_seconds = min(backoff_seconds * 2, 600)
                     continue
                 raise
+            except (aiohttp.ClientError, discord.GatewayNotFound, OSError) as exc:
+                logger.warning(
+                    "Transient connection error (%s); waiting %ds before retrying login.",
+                    exc,
+                    backoff_seconds,
+                )
+                if not bot.is_closed():
+                    await bot.close()
+                await asyncio.sleep(backoff_seconds)
+                backoff_seconds = min(backoff_seconds * 2, 600)
+                continue
             finally:
                 if not bot.is_closed():
                     await bot.close()

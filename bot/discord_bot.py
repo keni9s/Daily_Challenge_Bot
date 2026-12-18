@@ -1,9 +1,11 @@
-"""Discord bot with /random slash command and Daily Challenge scheduler."""
+"""Discord bot with /random slash command, /towers list, and Daily Challenge scheduler."""
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import logging
+from collections import defaultdict
 
 import discord
 from discord import app_commands
@@ -17,6 +19,7 @@ from bot.tds_client import (
     DEFAULT_MAP_CATEGORIES,
     ChallengeResult,
     RandomizerFilters,
+    TDSDataset,
     TDSRandomizerClient,
 )
 
@@ -75,6 +78,7 @@ class TDSBot(commands.Bot):
         self.daily_challenge_task.before_loop(self._before_daily_challenge)
 
         self._register_commands()
+        self.tree.on_error = self._on_app_command_error
 
     async def setup_hook(self) -> None:
         try:
@@ -118,6 +122,30 @@ class TDSBot(commands.Bot):
         except Exception:
             logger.exception("Failed to send scheduled daily challenge to channel %s.", channel_id)
 
+    async def _on_app_command_error(
+        self,
+        interaction: discord.Interaction,
+        error: app_commands.AppCommandError,
+    ) -> None:
+        logger.exception("Unhandled slash command error: %s", error)
+        msg = "❌ Something went wrong while running this command. Please try again."
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(msg, ephemeral=True)
+            else:
+                await interaction.response.send_message(msg, ephemeral=True)
+        except discord.HTTPException:
+            pass
+
+    async def _get_dataset_fast(self) -> TDSDataset | None:
+        """Return cached dataset immediately, or fetch with a short timeout for autocomplete."""
+        if self.tds_client._dataset is not None:
+            return self.tds_client._dataset
+        try:
+            return await asyncio.wait_for(self.tds_client.get_dataset(), timeout=2.0)
+        except Exception:
+            return None
+
     async def post_daily_challenge(self, channel_id: int) -> discord.Message:
         """Roll a fresh challenge and send it to the target Discord channel."""
         channel = self.get_channel(channel_id)
@@ -127,7 +155,7 @@ class TDSBot(commands.Bot):
         if not isinstance(channel, discord.abc.Messageable):
             raise RuntimeError(f"Channel {channel_id} is not messageable.")
 
-        result = await self.tds_client.roll(RandomizerFilters(exclude_removed=True))
+        result = await self.tds_client.roll(RandomizerFilters())
         embeds = build_challenge_embeds(result, is_daily=True)
         message = await channel.send(
             content="🌟 **Today's Daily TDS Challenge is ready!**",
@@ -138,9 +166,9 @@ class TDSBot(commands.Bot):
             thread_name = build_daily_thread_name(result, dt.datetime.now(self.settings.tzinfo))
             try:
                 thread = await message.create_thread(name=thread_name, auto_archive_duration=1440)
-                await thread.send("💬 Share your strategy and victory screenshots for today's challenge here!")
+                await thread.send("Drop your win screenshot here!")
             except discord.HTTPException as exc:
-                logger.warning("Could not create discussion thread for daily challenge: %s", exc)
+                logger.warning("Could not create or post in daily challenge thread: %s", exc)
 
         return message
 
@@ -154,10 +182,15 @@ class TDSBot(commands.Bot):
             map_name="Pin a specific Map (leave empty for random)",
             map_category="Map category pool to roll from",
             map_difficulty="Map difficulty filter",
-            exclude_removed="Exclude removed/unavailable towers (default: True)",
-            exclude_golden="Exclude Golden towers (default: False)",
-            exclude_exclusive="Exclude Exclusive/Event towers (default: False)",
+            tower_1="Pre-select Tower #1 (leave empty for random)",
+            tower_2="Pre-select Tower #2 (leave empty for random)",
+            tower_3="Pre-select Tower #3 (leave empty for random)",
+            tower_4="Pre-select Tower #4 (leave empty for random)",
+            tower_5="Pre-select Tower #5 (leave empty for random)",
+            exclude_exclusive="Exclude Exclusive/Event towers (default: True)",
+            exclude_golden="Exclude Golden towers (default: True)",
             exclude_evolved="Exclude Evolved towers (default: False)",
+            exclude_removed="Exclude Removed/Unavailable towers (default: True)",
         )
         @app_commands.choices(map_category=MAP_CATEGORY_CHOICES, map_difficulty=DIFFICULTY_CHOICES)
         async def random_command(
@@ -166,10 +199,15 @@ class TDSBot(commands.Bot):
             map_name: str | None = None,
             map_category: str = "default",
             map_difficulty: str = "all",
-            exclude_removed: bool = True,
-            exclude_golden: bool = False,
-            exclude_exclusive: bool = False,
+            tower_1: str | None = None,
+            tower_2: str | None = None,
+            tower_3: str | None = None,
+            tower_4: str | None = None,
+            tower_5: str | None = None,
+            exclude_exclusive: bool = True,
+            exclude_golden: bool = True,
             exclude_evolved: bool = False,
+            exclude_removed: bool = True,
         ) -> None:
             await interaction.response.defer(thinking=True)
 
@@ -181,6 +219,9 @@ class TDSBot(commands.Bot):
                 categories = (map_category,)
 
             difficulties = ALL_DIFFICULTIES if map_difficulty == "all" else (map_difficulty,)
+            preselect_towers = tuple(
+                t.strip() for t in (tower_1, tower_2, tower_3, tower_4, tower_5) if t and t.strip()
+            )
 
             filters = RandomizerFilters(
                 map_categories=categories,
@@ -191,6 +232,7 @@ class TDSBot(commands.Bot):
                 exclude_removed=exclude_removed,
                 preselect_mode=mode,
                 preselect_map=map_name,
+                preselect_towers=preselect_towers,
             )
 
             try:
@@ -215,9 +257,8 @@ class TDSBot(commands.Bot):
             interaction: discord.Interaction,
             current: str,
         ) -> list[app_commands.Choice[str]]:
-            try:
-                dataset = await self.tds_client.get_dataset()
-            except Exception:
+            dataset = await self._get_dataset_fast()
+            if dataset is None:
                 return []
             needle = current.strip().lower()
             matches = [m.name for m in dataset.modes if needle in m.name.lower()]
@@ -228,9 +269,8 @@ class TDSBot(commands.Bot):
             interaction: discord.Interaction,
             current: str,
         ) -> list[app_commands.Choice[str]]:
-            try:
-                dataset = await self.tds_client.get_dataset()
-            except Exception:
+            dataset = await self._get_dataset_fast()
+            if dataset is None:
                 return []
             needle = current.strip().lower()
             seen: set[str] = set()
@@ -244,6 +284,66 @@ class TDSBot(commands.Bot):
                 if len(choices) >= 25:
                     break
             return choices
+
+        async def tower_autocomplete(
+            interaction: discord.Interaction,
+            current: str,
+        ) -> list[app_commands.Choice[str]]:
+            dataset = await self._get_dataset_fast()
+            if dataset is None:
+                return []
+
+            ns = interaction.namespace
+            already_picked = {
+                str(getattr(ns, slot, "") or "").strip().lower()
+                for slot in ("tower_1", "tower_2", "tower_3", "tower_4", "tower_5")
+            }
+            already_picked.discard("")
+
+            needle = current.strip().lower()
+            choices: list[app_commands.Choice[str]] = []
+            for tower in dataset.towers:
+                if tower.name.lower() in already_picked:
+                    continue
+                if needle in tower.name.lower() or needle in tower.category.lower():
+                    label = f"{tower.name} ({tower.category})"
+                    choices.append(app_commands.Choice(name=label[:100], value=tower.name))
+                if len(choices) >= 25:
+                    break
+            return choices
+
+        for slot_name in ("tower_1", "tower_2", "tower_3", "tower_4", "tower_5"):
+            random_command.autocomplete(slot_name)(tower_autocomplete)
+
+        @self.tree.command(
+            name="towers",
+            description="View the full list of all TDS towers from tools.tds.wiki",
+        )
+        async def towers_command(interaction: discord.Interaction) -> None:
+            await interaction.response.defer(ephemeral=True, thinking=True)
+            try:
+                dataset = await self.tds_client.get_dataset()
+            except Exception as exc:
+                await interaction.followup.send(f"❌ Failed to fetch towers: `{exc}`", ephemeral=True)
+                return
+
+            grouped: dict[str, list[str]] = defaultdict(list)
+            for tower in dataset.towers:
+                grouped[tower.category].append(tower.name)
+
+            embed = discord.Embed(
+                title=f"🗼 All TDS Towers ({len(dataset.towers)})",
+                description="Use any tower name below in `/random` (`tower_1` – `tower_5`) to pre-select it.",
+                color=discord.Color.blurple(),
+            )
+            for category, names in grouped.items():
+                value = ", ".join(names)
+                if len(value) > 1024:
+                    value = f"{value[:1020]}..."
+                embed.add_field(name=f"{category} ({len(names)})", value=value, inline=False)
+
+            embed.set_footer(text="Source: tools.tds.wiki/misc/randomizer")
+            await interaction.followup.send(embed=embed, ephemeral=True)
 
         @self.tree.command(
             name="daily-now",

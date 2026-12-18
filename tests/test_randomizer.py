@@ -123,6 +123,34 @@ class RandomizerLogicTests(unittest.TestCase):
         decoded_towers = json.loads(base64.b64decode(qs["towers"][0]).decode("utf-8"))
         self.assertEqual(decoded_towers, [t.name for t in result.towers])
 
+    def test_default_filters_match_screenshot(self) -> None:
+        defaults = RandomizerFilters()
+        self.assertTrue(defaults.exclude_exclusive)
+        self.assertTrue(defaults.exclude_golden)
+        self.assertFalse(defaults.exclude_evolved)
+        self.assertTrue(defaults.exclude_removed)
+
+        result = roll_challenge(self.dataset, defaults, rng=random.Random(9))
+        self.assertEqual(len(result.towers), 5)
+        for tower in result.towers:
+            self.assertFalse(tower.is_exclusive)
+            self.assertFalse(tower.is_golden)
+            self.assertFalse(tower.is_removed)
+
+    def test_preselect_towers_and_deduplication(self) -> None:
+        result = roll_challenge(
+            self.dataset,
+            RandomizerFilters(
+                preselect_towers=("Scout", "scout", "Commander", "UnknownTower"),
+            ),
+            rng=random.Random(12),
+        )
+        self.assertEqual(len(result.towers), 5)
+        self.assertEqual(result.towers[0].name, "Scout")
+        self.assertEqual(result.towers[1].name, "Commander")
+        self.assertEqual(len({t.name for t in result.towers}), 5)
+        self.assertTrue(any("UnknownTower" in note for note in result.notes))
+
     def test_roll_event_category_falls_back_gracefully(self) -> None:
         result = roll_challenge(
             self.dataset,

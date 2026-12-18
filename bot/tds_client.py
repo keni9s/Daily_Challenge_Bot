@@ -71,12 +71,13 @@ class GameMode:
 class RandomizerFilters:
     map_categories: tuple[str, ...] = DEFAULT_MAP_CATEGORIES
     map_difficulties: tuple[str, ...] = ALL_DIFFICULTIES
-    exclude_golden: bool = False
-    exclude_exclusive: bool = False
+    exclude_golden: bool = True
+    exclude_exclusive: bool = True
     exclude_evolved: bool = False
     exclude_removed: bool = True
     preselect_mode: str | None = None
     preselect_map: str | None = None
+    preselect_towers: tuple[str, ...] = ()
     loadout_size: int = 5
 
 
@@ -290,10 +291,32 @@ def roll_challenge(
         else:
             notes.append("No maps match the current filters.")
 
-    # 3. Pick Towers
-    available_towers = filter_towers(dataset.towers, cfg)
-    count = min(cfg.loadout_size, len(available_towers))
-    selected_towers = tuple(chooser.sample(available_towers, count)) if count > 0 else ()
+    # 3. Pick Towers (pre-selected first, then fill remaining slots randomly)
+    tower_by_lower = {t.name.lower(): t for t in dataset.towers}
+    preselected: list[Tower] = []
+    seen_towers: set[str] = set()
+    for raw_name in cfg.preselect_towers:
+        cleaned = raw_name.strip()
+        if not cleaned:
+            continue
+        key = cleaned.lower()
+        if key in seen_towers:
+            continue
+        matched = tower_by_lower.get(key)
+        if matched is None:
+            notes.append(f"Tower '{cleaned}' was not found; skipped.")
+            continue
+        seen_towers.add(key)
+        preselected.append(matched)
+        if len(preselected) >= cfg.loadout_size:
+            break
+
+    remaining_slots = max(0, cfg.loadout_size - len(preselected))
+    available_towers = [t for t in filter_towers(dataset.towers, cfg) if t.name.lower() not in seen_towers]
+    fill_count = min(remaining_slots, len(available_towers))
+    random_fill = chooser.sample(available_towers, fill_count) if fill_count > 0 else []
+    selected_towers = tuple(preselected + random_fill)
+
     if len(selected_towers) < cfg.loadout_size:
         notes.append(f"Only {len(selected_towers)}/{cfg.loadout_size} towers match the current filters.")
 
@@ -319,11 +342,17 @@ class TDSRandomizerClient:
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
             timeout = aiohttp.ClientTimeout(total=20)
+            connector = aiohttp.TCPConnector(limit=10)
             headers = {
                 "User-Agent": "TDS-Randomizer-DiscordBot/1.0 (+https://tools.tds.wiki/misc/randomizer/)",
                 "Accept": "application/json",
             }
-            self._session = aiohttp.ClientSession(timeout=timeout, headers=headers, trust_env=True)
+            self._session = aiohttp.ClientSession(
+                timeout=timeout,
+                connector=connector,
+                headers=headers,
+                trust_env=True,
+            )
         return self._session
 
     async def close(self) -> None:
